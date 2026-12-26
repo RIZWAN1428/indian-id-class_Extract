@@ -12,6 +12,6 @@ __pycache__/
 # Generated inference outputs
 detected_*.json
 
-# Real Aadhaar cards: keep local only, never commit
-samples/aadhaar*
-samples/adhar*
+# Real ID cards: keep local only, never commit
+/samples/
+/results/
