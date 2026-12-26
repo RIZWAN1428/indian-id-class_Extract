@@ -365,6 +365,86 @@ Try the interactive tutorial to test the model with sample images or your own:
 - **Inference Script**: [inference.py](https://huggingface.co/logasanjeev/indian-id-validator/blob/main/inference.py)
 - **Config**: [config.json](https://huggingface.co/logasanjeev/indian-id-validator/blob/main/config.json)
 
+## FastAPI + Async ASGI Service & Modular Package
+
+The project includes a modular Python package ([`indian_id_validator/`](indian_id_validator/)) and a FastAPI ASGI application ([`server.py`](server.py)) designed to be run standalone, mounted inside another ASGI app, or imported directly as an async/sync Python library.
+
+### Architecture
+
+- `indian_id_validator/config.py` — Environment-driven `Settings` (`INDIAN_ID_*`) and `config.json` loader.
+- `indian_id_validator/models_registry.py` — Thread-safe lazy/preload cache for YOLO11 models and `PaddleOCR`.
+- `indian_id_validator/preprocessing.py` — Image decoding (`bytes`, `base64`, `Path`, `ndarray`) and OCR preprocessing.
+- `indian_id_validator/validators.py` — Format & checksum validators (Aadhaar Verhoeff checksum, PAN, EPIC Voter ID, Passport Code/MRZ, DL No, Date, Gender).
+- `indian_id_validator/service.py` — Reusable `IDValidatorService` running CPU/GPU inference off the asyncio event loop via a bounded thread pool + per-model locks.
+- `indian_id_validator/jobs.py` — Async background `JobManager` (`asyncio.create_task` + `asyncio.Semaphore` + TTL cleanup).
+- `indian_id_validator/routers/` — Modular FastAPI `APIRouter` modules (`system`, `classification`, `extraction`, `batch`).
+- `indian_id_validator/app.py` — `create_app(settings=..., service=...)` ASGI factory with lifespan management, CORS, timing headers (`X-Request-ID`, `X-Process-Time-Ms`), and standardized JSON error handlers.
+
+### Running the ASGI Server
+
+```powershell
+# Activate the virtual environment
+.\indianId\Scripts\Activate.ps1
+
+# Start FastAPI via Uvicorn (ASGI)
+uvicorn server:app --host 0.0.0.0 --port 8000
+
+# Or run directly
+python server.py
+```
+
+Interactive OpenAPI docs are available at `http://localhost:8000/docs` and ReDoc at `http://localhost:8000/redoc`.
+
+### API Endpoints
+
+| Category | Method & Path | Purpose |
+|---|---|---|
+| System | `GET /health`, `GET /ready` | Liveness, readiness, loaded models & OCR status |
+| Models | `GET /api/v1/models` | List configured models, classes, local availability, sizes |
+| Models | `POST /api/v1/models/preload` | Warm up specific or all models + OCR asynchronously |
+| Classify | `POST /api/v1/classify` | Classify ID document type (`multipart/form-data`) |
+| Classify | `POST /api/v1/classify/base64` | Classify ID document type (base64 JSON) |
+| Extract | `POST /api/v1/process` | Full pipeline: classify → detect → OCR → validate |
+| Extract | `POST /api/v1/process/base64` | Full pipeline from base64 JSON payload |
+| Extract | `POST /api/v1/process/{doc_model}` | Explicit document model (`Aadhaar`, `Pan_Card`, `Passport`, `Voter_Id`, `Driving_License`) |
+| Detect | `POST /api/v1/detect` | Bounding-box detection only (skips OCR) |
+| OCR | `POST /api/v1/ocr` | Standalone preprocessing + PaddleOCR on any cropped field/image |
+| Batch | `POST /api/v1/batch/process` | Process multiple uploaded images concurrently (`asyncio.gather`) |
+| Jobs | `POST /api/v1/jobs/process` | Submit non-blocking background ASGI job (`202 Accepted` + `job_id`) |
+| Jobs | `GET /api/v1/jobs`, `GET /api/v1/jobs/{job_id}`, `DELETE /api/v1/jobs/{job_id}` | List, poll, or cancel/delete async jobs |
+
+### Using Modularly / Embedding Anywhere
+
+1. **Install as a reusable package (`pip install -e .`)** and import into any async/sync Python service:
+   ```python
+   from indian_id_validator import IDValidatorService
+
+   service = IDValidatorService()
+   result = await service.process("samples/aadhaar_front.jpg")
+   print(result["fields"], result["validation_summary"])
+   ```
+2. **Mount inside an existing FastAPI/Starlette app**:
+   ```python
+   from fastapi import FastAPI
+   from indian_id_validator import create_app
+
+   main_app = FastAPI()
+   main_app.mount("/id-validator", create_app())
+   ```
+3. **Environment configuration (`INDIAN_ID_*`)**:
+   - `INDIAN_ID_PRELOAD_MODELS` (e.g. `Id_Classifier,Aadhaar` or `all`)
+   - `INDIAN_ID_PRELOAD_OCR` (`true`/`false`)
+   - `INDIAN_ID_MAX_WORKERS` (inference thread pool size, default `2`)
+   - `INDIAN_ID_MAX_CONCURRENT_JOBS` (async concurrency limit, default `4`)
+   - `INDIAN_ID_MAX_UPLOAD_MB` (default `15`)
+   - `INDIAN_ID_CONF_THRESHOLD` (default `0.25`)
+
+### Running Tests
+
+```powershell
+pytest -v tests/test_api.py
+```
+
 ## Setup & Fixes (Python 3.13 / PaddleOCR 3.x)
 
 This local setup has been updated and verified on **Windows + Python 3.13.11** (`indianId` virtual environment) with `paddleocr 3.8.0` and `paddlepaddle 3.3.1`:
